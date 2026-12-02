@@ -16,4 +16,4 @@ pgfirewall handles database change data and must be operated with the same sensi
 
 ## Vulnerability reports
 
-Do not disclose suspected data-loss, authentication-bypass or remote-code-execution vulnerabilities publicly before a fix is available. Use the project's private security contact/channel when one is configured for the deployment.
+Do not disclose suspected data-loss, authentication-bypass or remote-code-execution vulnerabilities publicly before a fix is available. Report them privately to dev.sagarparmar@gmail.com, or through GitHub's private vulnerability reporting on this repository. Include the pgfirewall version, PostgreSQL version and steps to reproduce.

@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pgfirewall: PostgreSQL CDC failure isolation</title>
+<meta name="description" content="pgfirewall durably spools PostgreSQL logical replication and serves a virtual slot to Debezium, so a down consumer never fills your primary's disk with WAL.">
+</head>
+<body>
+
+<header>
+<h1>pgfirewall</h1>
+<p><strong>PostgreSQL CDC failure isolation.</strong> When Debezium goes down, your database stays up.</p>
+<nav>
+<a href="https://github.com/sagarchive/pgfirewall">Source on GitHub</a> |
+<a href="#problem">Problem</a> |
+<a href="#solution">Solution</a> |
+<a href="#how">How it works</a> |
+<a href="#setup">Setup</a> |
+<a href="#license">License</a>
+</nav>
+</header>
+
+<hr>
+
+<main>
+
+<section id="problem">
+<h2>The problem</h2>
+
+<p>A PostgreSQL logical replication slot keeps every WAL segment until its consumer confirms it. If the consumer stops, the primary keeps writing WAL and never deletes any of it.</p>
+
+<p>Debezium stops more often than anyone plans for: a crashed connector, a broken Kafka Connect cluster, a bad deploy, a long rebalance. Meanwhile, on the primary (example output):</p>
+
+<pre><code>SELECT slot_name,
+       active,
+       pg_size_pretty(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)) AS retained_wal
+FROM pg_replication_slots;
+
+ slot_name | active | retained_wal
+-----------+--------+--------------
+ debezium  | f      | 412 GB
+</code></pre>
+
+<p>That number grows until the disk is full. Then PostgreSQL stops accepting writes, and a CDC outage has become a production database outage.</p>
+
+<p>The standard escape hatch trades one outage for another:</p>
+
+<pre><code># postgresql.conf
+max_slot_wal_keep_size = 100GB
+</code></pre>
+
+<p>Past the limit, PostgreSQL invalidates the slot. The primary survives, but Debezium has lost its position. It must re-snapshot every table, which can take hours and sends duplicate events downstream.</p>
+</section>
+
+<section id="solution">
+<h2>What pgfirewall solves</h2>
+
+<p>pgfirewall sits between PostgreSQL and Debezium:</p>
+
+<pre>
+  before:   PostgreSQL ------------------------------------------&gt; Debezium
+                 (slot pinned while Debezium is down)
+
+  after:    PostgreSQL ---&gt; pgfirewall (durable spool) ---&gt; virtual slot ---&gt; Debezium
+                 (slot keeps advancing)        (backlog lives here)
+</pre>
+
+<ul>
+<li>PostgreSQL's slot advances as soon as each transaction is durable in pgfirewall, whatever Debezium is doing.</li>
+<li>A down consumer builds its backlog on pgfirewall's disk, not on the primary.</li>
+<li>When Debezium comes back, it resumes from its exact position. No slot invalidation and no re-snapshot.</li>
+<li>Debezium needs one configuration change and no code changes.</li>
+</ul>
+
+<p>The same query on the primary, with Debezium still down behind pgfirewall (example output):</p>
+
+<pre><code> slot_name | active | retained_wal
+-----------+--------+--------------
+ debezium  | t      | 24 MB
+</code></pre>
+</section>
+
+<section id="how">
+<h2>How it works</h2>
+
+<p>pgfirewall holds the real logical slot on PostgreSQL. To Debezium it looks like PostgreSQL: it speaks the PostgreSQL wire protocol, serves a virtual replication slot, and proxies ordinary SQL to the source.</p>
+
+<p>It tracks three positions and never lets them cross:</p>
+
+<pre><code>VirtualConsumerLSN  &lt;=  SourceSafeLSN  &lt;=  DurableLSN</code></pre>
+
+<dl>
+<dt><code>DurableLSN</code></dt>
+<dd>Highest PostgreSQL progress written to the local spool and fsynced.</dd>
+<dt><code>SourceSafeLSN</code></dt>
+<dd>Highest complete transaction past every durability barrier. This is the only position acknowledged to PostgreSQL.</dd>
+<dt><code>VirtualConsumerLSN</code></dt>
+<dd>Highest position Debezium has durably acknowledged.</dd>
+</dl>
+
+<p>Rules that keep data safe:</p>
+<ol>
+<li>PostgreSQL is acknowledged only at transaction boundaries, and only after fsync.</li>
+<li>With a required recovery mirror (filesystem or S3), the source is acknowledged only after the mirror also holds the data.</li>
+<li>When the spool is full, pgfirewall stops acknowledging the source. It never drops history to keep the slot moving.</li>
+<li>Unsupported pgoutput modes are rejected, never emulated.</li>
+</ol>
+
+<p>Full model: <a href="https://github.com/sagarchive/pgfirewall/blob/main/docs/durability-model.md">docs/durability-model.md</a>.</p>
+</section>
+
+<section id="setup">
+<h2>Setup</h2>
+
+<h3>1. Requirements</h3>
+<ul>
+<li>PostgreSQL 16, 17 or 18 with <code>wal_level = logical</code></li>
+<li>A role with <code>REPLICATION</code> and <code>LOGIN</code></li>
+<li>Debezium PostgreSQL connector with <code>plugin.name=pgoutput</code></li>
+<li>Go 1.23+ or Docker on the pgfirewall host, plus disk for the longest outage you want to absorb</li>
+</ul>
+
+<h3>2. Build</h3>
+<pre><code>git clone https://github.com/sagarchive/pgfirewall.git
+cd pgfirewall
+make build                  # writes dist/pgfirewall
+./dist/pgfirewall selftest</code></pre>
+
+<p>Or with Docker:</p>
+<pre><code>docker build -t pgfirewall .</code></pre>
+
+<h3>3. Configure</h3>
+<pre><code>{
+  "listen": "0.0.0.0:5432",
+  "admin_listen": "0.0.0.0:9090",
+  "data_dir": "/var/lib/pgfirewall",
+  "max_spool_bytes": 107374182400,
+
+  "source_addr": "postgres.internal:5432",
+  "source_user": "pgfirewall",
+  "source_password": "CHANGE_ME",
+  "source_database": "app",
+  "source_tls_mode": "verify-full",
+  "source_tls_ca_file": "/etc/pgfirewall/source-ca.pem",
+
+  "tls_cert_file": "/etc/pgfirewall/server.pem",
+  "tls_key_file": "/etc/pgfirewall/server-key.pem",
+  "client_users": { "debezium": "CHANGE_ME" },
+  "admin_token": "CHANGE_ME"
+}</code></pre>
+
+<h3>4. Check and start</h3>
+<pre><code>pgfirewall doctor -config /etc/pgfirewall/config.json
+pgfirewall serve  -config /etc/pgfirewall/config.json</code></pre>
+
+<p><code>doctor</code> checks authentication, the PostgreSQL version, <code>wal_level</code>, replication privileges, slot capacity, local fsync and the mirror before you go live.</p>
+
+<h3>5. Point Debezium at pgfirewall</h3>
+<pre><code>- database.hostname=production-postgres
++ database.hostname=pgfirewall</code></pre>
+
+<p>Keep the slot name, publication and database unchanged.</p>
+
+<h3>6. Monitor</h3>
+<pre><code>curl -s https://pgfirewall:9090/readyz
+curl -s -H "Authorization: Bearer $TOKEN" https://pgfirewall:9090/v1/status
+curl -s https://pgfirewall:9090/metrics      # Prometheus</code></pre>
+
+<p>Full guide, systemd install and every option: <a href="https://github.com/sagarchive/pgfirewall#readme">README</a>.</p>
+</section>
+
+<section id="scope">
+<h2>What v0.1 does not do</h2>
+<ul>
+<li>pgoutput v2&ndash;v4 streamed transactions and two-phase decoding (rejected)</li>
+<li>More than one protected stream per instance</li>
+<li>Active-active PostgreSQL, other CDC destinations, or replacing Kafka</li>
+</ul>
+</section>
+
+<section id="license">
+<h2>License</h2>
+<p>Source-available under the <a href="https://github.com/sagarchive/pgfirewall/blob/main/LICENSE">Business Source License 1.1</a>.</p>
+<table border="1" cellpadding="6">
+<tr><th>Use</th><th>Terms</th></tr>
+<tr><td>Development, testing, evaluation</td><td>Free</td></tr>
+<tr><td>Production, organizations under US $1M annual revenue</td><td>Free</td></tr>
+<tr><td>Production, larger organizations</td><td>Commercial license: <a href="mailto:dev.sagarparmar@gmail.com">dev.sagarparmar@gmail.com</a></td></tr>
+</table>
+<p>Each version becomes Apache License 2.0 four years after release.</p>
+</section>
+
+</main>
+
+<hr>
+
+<footer>
+<p>&copy; 2026 Sagar Parmar &middot; <a href="https://github.com/sagarchive/pgfirewall">github.com/sagarchive/pgfirewall</a></p>
+</footer>
+
+</body>
+</html>
