@@ -1,0 +1,46 @@
+
+==> Formatting check
+
+==> Unit tests
+?   	pgfirewall/cmd/pgfirewall	[no test files]
+?   	pgfirewall/internal/cdc	[no test files]
+ok  	pgfirewall/internal/admin	(cached)
+ok  	pgfirewall/internal/archive	(cached)
+ok  	pgfirewall/internal/cdcapi	(cached)
+ok  	pgfirewall/internal/config	(cached)
+ok  	pgfirewall/internal/eventbus	(cached)
+ok  	pgfirewall/internal/pgauth	(cached)
+ok  	pgfirewall/internal/pgoutput	(cached)
+ok  	pgfirewall/internal/pgproto	(cached)
+ok  	pgfirewall/internal/relay	(cached)
+ok  	pgfirewall/internal/transform	(cached)
+ok  	pgfirewall/internal/upstream	(cached)
+
+==> Race detector
+?   	pgfirewall/cmd/pgfirewall	[no test files]
+?   	pgfirewall/internal/cdc	[no test files]
+ok  	pgfirewall/internal/admin	(cached)
+ok  	pgfirewall/internal/archive	(cached)
+ok  	pgfirewall/internal/cdcapi	(cached)
+ok  	pgfirewall/internal/config	(cached)
+ok  	pgfirewall/internal/eventbus	(cached)
+ok  	pgfirewall/internal/pgauth	(cached)
+ok  	pgfirewall/internal/pgoutput	(cached)
+ok  	pgfirewall/internal/pgproto	(cached)
+ok  	pgfirewall/internal/relay	(cached)
+ok  	pgfirewall/internal/transform	(cached)
+ok  	pgfirewall/internal/upstream	(cached)
+
+==> go vet
+
+==> Static build
+
+==> Built-in durability selftest
+PASS pgfirewall durability/replay selftest
+  frames=1200 safe_lsn=0/004D5800 log=4.87MiB elapsed=202ms
+  timing is diagnostic, not a benchmark
+
+SKIP external integration: a running Docker daemon with docker compose is not available.
+Run ./integration/run.sh on a Docker-capable host or let CI run .github/workflows/integration.yml.
+
+==> Release checks complete

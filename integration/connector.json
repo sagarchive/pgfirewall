@@ -1,0 +1,24 @@
+{
+  "name": "pgfirewall-postgres",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "database.hostname": "pgfirewall",
+    "database.port": "5432",
+    "database.user": "postgres",
+    "database.password": "postgres",
+    "database.dbname": "postgres",
+    "topic.prefix": "pgfirewall_test",
+    "plugin.name": "pgoutput",
+    "slot.name": "dbz_firewall",
+    "publication.name": "dbz_publication",
+    "publication.autocreate.mode": "disabled",
+    "snapshot.mode": "initial",
+    "heartbeat.interval.ms": "1000",
+    "slot.drop.on.stop": "false",
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false"
+  }
+}

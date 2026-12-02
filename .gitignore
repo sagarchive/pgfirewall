@@ -1,0 +1,6 @@
+/dist/
+/data/
+*.log
+*.tmp
+integration/__pycache__/
+.DS_Store

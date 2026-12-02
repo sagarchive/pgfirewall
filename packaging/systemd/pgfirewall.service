@@ -1,0 +1,25 @@
+[Unit]
+Description=pgfirewall PostgreSQL CDC safety layer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pgfirewall
+Group=pgfirewall
+ExecStartPre=/usr/local/bin/pgfirewall doctor -config /etc/pgfirewall/config.json
+ExecStart=/usr/local/bin/pgfirewall serve -config /etc/pgfirewall/config.json
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pgfirewall
+ReadOnlyPaths=/etc/pgfirewall
+
+[Install]
+WantedBy=multi-user.target

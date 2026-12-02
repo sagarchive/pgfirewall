@@ -1,0 +1,87 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:18.6}
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_replication_slots=16
+      - -c
+      - max_wal_senders=16
+      - -c
+      - max_slot_wal_keep_size=-1
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  pgfirewall:
+    build:
+      context: ..
+    command: ["serve"]
+    environment:
+      PGFIREWALL_LISTEN: 0.0.0.0:5432
+      PGFIREWALL_ADMIN_LISTEN: 0.0.0.0:9090
+      PGFIREWALL_DATA_DIR: /var/lib/pgfirewall
+      PGFIREWALL_MAX_SPOOL_BYTES: "1073741824"
+      PGFIREWALL_SOURCE_ADDR: postgres:5432
+      PGFIREWALL_SOURCE_USER: postgres
+      PGFIREWALL_SOURCE_PASSWORD: postgres
+      PGFIREWALL_SOURCE_DATABASE: postgres
+      PGFIREWALL_SOURCE_TLS_MODE: disable
+      PGFIREWALL_CLIENT_USER: postgres
+      PGFIREWALL_CLIENT_PASSWORD: postgres
+      PGFIREWALL_ADMIN_TOKEN: integration-token
+      PGFIREWALL_ALLOW_INSECURE: "true"
+    volumes:
+      - pgfirewall-data:/var/lib/pgfirewall
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "55432:5432"
+      - "59090:9090"
+
+  kafka:
+    image: quay.io/debezium/kafka:3.6
+    environment:
+      CLUSTER_ID: oh-sxaDRTcyAr6pFRbXyzA
+      NODE_ID: 1
+      NODE_ROLE: combined
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:9092,CONTROLLER://kafka:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+    ports:
+      - "59092:9092"
+
+  connect:
+    image: quay.io/debezium/connect:3.6
+    depends_on:
+      - kafka
+      - pgfirewall
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: pgfirewall-integration
+      CONFIG_STORAGE_TOPIC: pgfirewall_connect_configs
+      OFFSET_STORAGE_TOPIC: pgfirewall_connect_offsets
+      STATUS_STORAGE_TOPIC: pgfirewall_connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+    ports:
+      - "58091:8083"
+
+volumes:
+  pgfirewall-data:
