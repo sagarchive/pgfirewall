@@ -744,3 +744,96 @@ func TestRequiredMirrorBatchesCommitsAndTimeFlushAdvancesSafety(t *testing.T) {
 		t.Fatalf("transaction objects=%v want one batched object", keys)
 	}
 }
+
+// appendAll is a small helper for the resume tests below.
+func appendAll(t *testing.T, s *Store, recs []Record) {
+	t.Helper()
+	for _, r := range recs {
+		if err := s.Append(r); err != nil {
+			t.Fatalf("append %s: %v", r.Payload, err)
+		}
+	}
+}
+
+func replayFrom(t *testing.T, s *Store, after uint64) []string {
+	t.Helper()
+	recs, err := s.ReadFromSeq(s.StartSeqAfterLSN(after), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]string, len(recs))
+	for i, r := range recs {
+		out[i] = string(r.Payload)
+	}
+	return out
+}
+
+// Debezium confirms the LSN of the last row it processed, which can sit inside
+// a transaction. PostgreSQL then resends that whole transaction from BEGIN.
+// Resuming by message LSN instead started at COMMIT, and Debezium failed with
+// "this.transactionId is null" in handleCommitMessage (integration, PG 18).
+func TestResumeMidTransactionReplaysFromBegin(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	appendAll(t, s, []Record{
+		{LSN: 100, EndLSN: 100, Payload: []byte("B1"), HoldSourceAck: true},
+		{LSN: 110, EndLSN: 110, Payload: []byte("I1a"), HoldSourceAck: true},
+		{LSN: 120, EndLSN: 120, Payload: []byte("I1b"), HoldSourceAck: true},
+		{LSN: 150, EndLSN: 150, Payload: []byte("C1"), SourceAckLSN: 150},
+	})
+	for _, after := range []uint64{0, 100, 120, 149} {
+		if got := replayFrom(t, s, after); strings.Join(got, ",") != "B1,I1a,I1b,C1" {
+			t.Fatalf("after=%d replay=%v, want whole transaction from BEGIN", after, got)
+		}
+		if n := s.CountCommittedAfterLSN(after); n != 4 {
+			t.Fatalf("after=%d count=%d want=4", after, n)
+		}
+	}
+	if got := replayFrom(t, s, 150); len(got) != 0 {
+		t.Fatalf("after commit replay=%v, want nothing", got)
+	}
+}
+
+// Concurrent transactions are streamed in commit order, but a later
+// transaction's BEGIN and rows can carry LSNs below the previous commit. The
+// relay must store them and resume at that transaction's BEGIN.
+func TestOverlappingTransactionsAppendAndResumeAtBegin(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	appendAll(t, s, []Record{
+		{LSN: 100, EndLSN: 100, Payload: []byte("B1"), HoldSourceAck: true},
+		{LSN: 110, EndLSN: 110, Payload: []byte("I1"), HoldSourceAck: true},
+		{LSN: 200, EndLSN: 200, Payload: []byte("C1"), SourceAckLSN: 200},
+		{LSN: 150, EndLSN: 150, Payload: []byte("B2"), HoldSourceAck: true},
+		{LSN: 180, EndLSN: 180, Payload: []byte("I2"), HoldSourceAck: true},
+		{LSN: 300, EndLSN: 300, Payload: []byte("C2"), SourceAckLSN: 300},
+	})
+	if got := s.SourceSafeLSN(); got != 300 {
+		t.Fatalf("source-safe=%d want=300", got)
+	}
+	if got := replayFrom(t, s, 200); strings.Join(got, ",") != "B2,I2,C2" {
+		t.Fatalf("replay after T1 commit=%v, want T2 from BEGIN", got)
+	}
+	if got := replayFrom(t, s, 199); strings.Join(got, ",") != "B1,I1,C1,B2,I2,C2" {
+		t.Fatalf("replay before T1 commit=%v", got)
+	}
+}
+
+// Commits must still move forward; only in-transaction frames may go back.
+func TestCommitBoundaryRegressionIsRejected(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	appendAll(t, s, []Record{{LSN: 300, EndLSN: 300, Payload: []byte("C1"), SourceAckLSN: 300}})
+	if err := s.Append(Record{LSN: 250, EndLSN: 250, Payload: []byte("C0"), SourceAckLSN: 250}); err == nil {
+		t.Fatal("a commit boundary below the durable head must be rejected")
+	}
+}

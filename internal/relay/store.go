@@ -573,7 +573,11 @@ func (s *Store) Append(r Record) error {
 		if r.EndLSN < r.LSN {
 			return fmt.Errorf("invalid LSN range %d..%d", r.LSN, r.EndLSN)
 		}
-		if r.EndLSN < s.durable {
+		// Only restart boundaries (commits) are ordered. PostgreSQL streams
+		// transactions in commit order, but a transaction's BEGIN and row frames
+		// carry its own WAL positions, which sit below an earlier transaction's
+		// commit whenever the two overlapped.
+		if r.EndLSN < s.durable && !r.HoldSourceAck {
 			return fmt.Errorf("non-monotonic EndLSN %d < durable %d", r.EndLSN, s.durable)
 		}
 	}
@@ -1065,20 +1069,39 @@ func (s *Store) RewindSlot(name string, lsn uint64) error {
 }
 
 // StartSeqAfterLSN maps PostgreSQL's LSN-only resume cursor to relay frame
-// sequence. We resume immediately after the last progress-bearing frame at or
-// before the requested LSN, which intentionally replays any following zero-LSN
-// metadata frames. Re-sending Relation/Type metadata is safe and mirrors what
-// a fresh pgoutput decoding session can do.
+// sequence, with PostgreSQL's semantics: decoding resumes a whole transaction
+// at a time, so any transaction whose commit is beyond the cursor is resent
+// from its BEGIN. Frame LSNs inside a transaction cannot decide this. A
+// consumer may confirm the LSN of a row rather than its commit, and an
+// overlapping transaction's BEGIN can sit below an earlier commit. Only
+// restart boundaries count, and replay starts right after the last one at or
+// before the cursor (re-sending any Relation/Type metadata that follows).
 func (s *Store) StartSeqAfterLSN(after uint64) uint64 {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.resumeSeqLocked(after)
+}
+
+func (s *Store) resumeSeqLocked(after uint64) uint64 {
 	var seq uint64
 	for i, e := range s.entries {
-		if e.endLSN != 0 && e.endLSN <= after {
+		if b := e.boundaryLSN(); b != 0 && b <= after {
 			seq = uint64(i + 1)
 		}
 	}
 	return seq
+}
+
+// boundaryLSN is the restart position this frame completes, or 0 when the
+// frame sits inside a transaction. It mirrors how Append advances localSafe.
+func (e entry) boundaryLSN() uint64 {
+	if e.holdSourceAck {
+		return 0
+	}
+	if e.sourceAckLSN != 0 {
+		return e.sourceAckLSN
+	}
+	return e.endLSN
 }
 
 // ReadFromSeq reads immutable relay frames strictly after a relay sequence
@@ -1157,12 +1180,7 @@ func (s *Store) Slots() map[string]uint64 {
 func (s *Store) CountCommittedAfterLSN(after uint64) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var start uint64
-	for i, e := range s.entries {
-		if e.endLSN != 0 && e.endLSN <= after {
-			start = uint64(i + 1)
-		}
-	}
+	start := s.resumeSeqLocked(after)
 	if start > s.sourceSafeSeq {
 		return 0
 	}

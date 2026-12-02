@@ -10,7 +10,7 @@ A slow, crashed or offline consumer lags inside pgfirewall instead of pinning WA
 
 [![License: BSL 1.1](https://img.shields.io/badge/license-BSL%201.1-blue)](LICENSE)
 ![PostgreSQL 16 | 17 | 18](https://img.shields.io/badge/PostgreSQL-16%20%7C%2017%20%7C%2018-336791)
-![Go 1.23](https://img.shields.io/badge/Go-1.23-00ADD8)
+![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8)
 
 Homepage: <https://sagarchive.github.io/pgfirewall/>
 
@@ -89,7 +89,7 @@ Acknowledgements happen only at transaction boundaries. When a required recovery
 
 - Linux or macOS, amd64 or arm64
 - Local disk sized for the longest consumer outage you want to absorb (`max_spool_bytes`)
-- Go 1.23+ to build from source, or Docker
+- Go 1.26+ to build from source, or Docker
 
 ## Installation
 
